@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Name Filler</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --text: #172033;
+      --muted: #5f6b85;
+      --primary: #2f6dfb;
+      --primary-strong: #1f53cc;
+      --danger: #c92a2a;
+      --border: #dbe3f2;
+      --ok: #1f8f4d;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+    }
+
+    .container {
+      width: min(920px, 100% - 2rem);
+      margin: 2rem auto;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 1.25rem;
+      box-shadow: 0 8px 24px rgba(12, 38, 92, 0.06);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.6rem;
+    }
+
+    p {
+      color: var(--muted);
+      margin-top: 0.65rem;
+    }
+
+    .grid {
+      display: grid;
+      gap: 1rem;
+      margin-top: 1.25rem;
+    }
+
+    @media (min-width: 820px) {
+      .grid {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .field {
+      display: grid;
+      gap: 0.45rem;
+    }
+
+    label {
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    input[type="file"],
+    select,
+    textarea {
+      width: 100%;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.65rem 0.75rem;
+      font: inherit;
+      color: var(--text);
+      background: #fff;
+    }
+
+    textarea {
+      min-height: 14rem;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9rem;
+    }
+
+    .hint {
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-top: 0.15rem;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      gap: 0.8rem;
+      margin-top: 1rem;
+      flex-wrap: wrap;
+    }
+
+    button {
+      appearance: none;
+      border: 0;
+      border-radius: 10px;
+      padding: 0.68rem 1rem;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    button:hover:enabled {
+      background: var(--primary-strong);
+    }
+
+    .status {
+      min-height: 1.5rem;
+      font-weight: 600;
+    }
+
+    .error {
+      color: var(--danger);
+    }
+
+    .success {
+      color: var(--ok);
+    }
+
+    .list {
+      margin: 0.5rem 0 0;
+      color: var(--muted);
+      padding-left: 1.1rem;
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="card">
+      <h1>Fill a PDF for up to 100 names</h1>
+      <p>
+        Upload one fillable PDF, pick the form field where the name should go, and paste one name per line.
+        The app creates one PDF per name and downloads them as a ZIP.
+      </p>
+
+      <div class="grid">
+        <div class="field">
+          <label for="pdfFile">1) Fillable PDF</label>
+          <input id="pdfFile" type="file" accept="application/pdf" />
+          <div class="hint">Only one PDF at a time.</div>
+
+          <label for="fieldSelect" style="margin-top: 0.6rem;">2) Name field in the PDF</label>
+          <select id="fieldSelect" disabled>
+            <option>Upload a PDF first</option>
+          </select>
+          <div class="hint" id="fieldHint">The app detects text fields automatically.</div>
+        </div>
+
+        <div class="field">
+          <label for="namesInput">3) Names (one per line, max 100)</label>
+          <textarea id="namesInput" placeholder="Jane Doe\nJohn Smith\nAlex Lee"></textarea>
+          <div class="hint" id="nameCount">0 names</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <button id="generateBtn" type="button" disabled>Generate PDFs</button>
+        <div class="status" id="status"></div>
+      </div>
+
+      <ul class="list">
+        <li>Names beyond 100 are ignored.</li>
+        <li>Output file names are sanitized for safe downloads.</li>
+        <li>All processing happens in your browser.</li>
+      </ul>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script>
+    const pdfFileInput = document.getElementById('pdfFile');
+    const fieldSelect = document.getElementById('fieldSelect');
+    const fieldHint = document.getElementById('fieldHint');
+    const namesInput = document.getElementById('namesInput');
+    const nameCount = document.getElementById('nameCount');
+    const generateBtn = document.getElementById('generateBtn');
+    const statusEl = document.getElementById('status');
+
+    let sourcePdfBytes = null;
+    let sourcePdfName = 'filled-pdfs';
+    let textFieldNames = [];
+
+    function setStatus(message, kind = '') {
+      statusEl.textContent = message;
+      statusEl.className = `status ${kind}`.trim();
+    }
+
+    function parseNames(raw) {
+      const names = raw
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+
+      return names.slice(0, 100);
+    }
+
+    function toSafeFileName(name) {
+      return name
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120) || 'filled-name';
+    }
+
+    function updateNameCount() {
+      const allNames = namesInput
+        .value
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean);
+
+      const displayCount = Math.min(allNames.length, 100);
+      const suffix = allNames.length > 100 ? ` (using first ${displayCount})` : '';
+      nameCount.textContent = `${displayCount} name${displayCount === 1 ? '' : 's'}${suffix}`;
+      updateGenerateState();
+    }
+
+    function updateGenerateState() {
+      const hasPdf = Boolean(sourcePdfBytes);
+      const hasField = Boolean(fieldSelect.value);
+      const hasNames = parseNames(namesInput.value).length > 0;
+      generateBtn.disabled = !(hasPdf && hasField && hasNames);
+    }
+
+    async function loadPdfFields(file) {
+      const arrayBuffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const pdfDoc = await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: false });
+      const form = pdfDoc.getForm();
+
+      const fields = form.getFields();
+      const detected = fields
+        .filter(field => field.constructor.name === 'PDFTextField')
+        .map(field => field.getName());
+
+      sourcePdfBytes = bytes;
+      sourcePdfName = file.name.replace(/\.pdf$/i, '') || 'filled-pdfs';
+      textFieldNames = detected;
+
+      if (detected.length === 0) {
+        fieldSelect.innerHTML = '<option value="">No text fields found</option>';
+        fieldSelect.disabled = true;
+        fieldHint.textContent = 'This PDF appears to have no fillable text fields.';
+        setStatus('No text fields detected. Upload a different fillable PDF.', 'error');
+      } else {
+        fieldSelect.innerHTML = detected
+          .map(name => `<option value="${name}">${name}</option>`)
+          .join('');
+        fieldSelect.disabled = false;
+        fieldHint.textContent = `${detected.length} text field${detected.length === 1 ? '' : 's'} detected.`;
+        setStatus('PDF loaded. Add names and generate.', 'success');
+      }
+
+      updateGenerateState();
+    }
+
+    async function generatePdfs() {
+      const selectedField = fieldSelect.value;
+      const names = parseNames(namesInput.value);
+
+      if (!sourcePdfBytes || !selectedField || names.length === 0) {
+        setStatus('Please upload a PDF, select a field, and enter at least one name.', 'error');
+        return;
+      }
+
+      generateBtn.disabled = true;
+      setStatus(`Generating ${names.length} PDF${names.length === 1 ? '' : 's'}...`);
+
+      try {
+        const zip = new JSZip();
+
+        for (let i = 0; i < names.length; i += 1) {
+          const name = names[i];
+          const pdfDoc = await PDFLib.PDFDocument.load(sourcePdfBytes);
+          const form = pdfDoc.getForm();
+
+          let field;
+          try {
+            field = form.getTextField(selectedField);
+          } catch {
+            throw new Error(`The selected field "${selectedField}" is not a text field in the uploaded PDF.`);
+          }
+
+          field.setText(name);
+          form.updateFieldAppearances();
+
+          const pdfBytes = await pdfDoc.save();
+          const fileName = `${String(i + 1).padStart(3, '0')}-${toSafeFileName(name)}.pdf`;
+          zip.file(fileName, pdfBytes);
+        }
+
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        const link = document.createElement('a');
+        const zipName = `${toSafeFileName(sourcePdfName)}-filled.zip`;
+
+        link.href = URL.createObjectURL(zipBlob);
+        link.download = zipName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(link.href);
+
+        setStatus(`Done. Downloaded ZIP with ${names.length} PDF${names.length === 1 ? '' : 's'}.`, 'success');
+      } catch (error) {
+        console.error(error);
+        setStatus(error.message || 'Failed to generate PDFs.', 'error');
+      } finally {
+        updateGenerateState();
+      }
+    }
+
+    pdfFileInput.addEventListener('change', async () => {
+      const [file] = pdfFileInput.files || [];
+      if (!file) {
+        sourcePdfBytes = null;
+        textFieldNames = [];
+        fieldSelect.innerHTML = '<option>Upload a PDF first</option>';
+        fieldSelect.disabled = true;
+        setStatus('');
+        updateGenerateState();
+        return;
+      }
+
+      if (!file.name.toLowerCase().endsWith('.pdf')) {
+        sourcePdfBytes = null;
+        textFieldNames = [];
+        fieldSelect.innerHTML = '<option value="">Upload a PDF first</option>';
+        fieldSelect.disabled = true;
+        setStatus('Please choose a PDF file.', 'error');
+        updateGenerateState();
+        return;
+      }
+
+      setStatus('Reading PDF...');
+      try {
+        await loadPdfFields(file);
+      } catch (error) {
+        console.error(error);
+        sourcePdfBytes = null;
+        textFieldNames = [];
+        fieldSelect.innerHTML = '<option value="">Could not read PDF</option>';
+        fieldSelect.disabled = true;
+        fieldHint.textContent = 'Upload a valid fillable PDF and try again.';
+        setStatus('Unable to read this PDF. It may be encrypted or invalid.', 'error');
+      }
+    });
+
+    namesInput.addEventListener('input', updateNameCount);
+    fieldSelect.addEventListener('change', updateGenerateState);
+    generateBtn.addEventListener('click', generatePdfs);
+
+    updateNameCount();
+  </script>
+</body>
+</html>
